@@ -138,6 +138,13 @@ spec:
             # Kata nodes advertises for /dev/net/tun. Unset requests nothing.
             # - name: KATA_TUN_RESOURCE
             #   value: squat.ai/tun
+            # Host ports for sidecars (README, "Host ports"): the UDP ports
+            # to hand out, and whether every pod gets one or only those
+            # annotated tailscale-host-port: "true". Unset hands out none.
+            # - name: HOST_PORT_RANGE
+            #   value: "20000-27999"
+            # - name: HOST_PORT_DEFAULT
+            #   value: "true"
           # args: ["--leader-elect"]   # only needed with replicas > 1
           ports:
             - name: webhook

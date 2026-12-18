@@ -68,6 +68,20 @@ tailscale:
   # it only when a plugin on the Kata nodes advertises the resource, or those
   # pods stay Pending.
   kataTunResource: ""
+  # Host ports: a UDP port of its own for a pod's sidecar. tailscaled listens
+  # on it and the node publishes the same port as a hostPort, so the pod
+  # keeps one port towards every destination, which a node's masquerade
+  # alone does not promise (README, "Host ports").
+  hostPort:
+    # The ports to hand out, as "min-max", e.g. "20000-27999". Nothing else
+    # on the nodes may use them: stay clear of NodePorts (30000-32767) and
+    # of the nodes' ephemeral ports (32768-60999 by default). Empty (the
+    # default) hands out none.
+    range: ""
+    # true gives every injected pod a host port unless it is annotated
+    # tailscale-host-port: "false"; false gives one only to pods annotated
+    # "true". Needs a range.
+    default: false
 
 webhook:
   # Serve the pod admission webhook and create its configuration. Purely

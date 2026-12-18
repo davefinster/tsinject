@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	tsv1alpha1 "github.com/davefinster/tsinject/api/v1alpha1"
@@ -144,6 +145,9 @@ type PodMutator struct {
 	// Tailnets validates the tailscale-tailnet annotation at admission so a
 	// typo fails fast instead of gating the pod forever. Nil skips the check.
 	Tailnets *controller.TailnetRegistry
+	// HostPorts gives sidecars a UDP host port each. Nil gives none, and
+	// refuses a pod that asks for one.
+	HostPorts *HostPorts
 }
 
 func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admission.Response {
@@ -169,6 +173,9 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		// would only show up as a throughput ceiling months later.
 		return admission.Denied(err.Error())
 	}
+	if _, err := m.HostPorts.wanted(pod); err != nil {
+		return admission.Denied(err.Error())
+	}
 
 	identifier, _, err := controller.ResolveWorkloadIdentity(ctx, m.APIReader, req.Namespace, pod)
 	if err != nil {
@@ -191,17 +198,45 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		secretName = controller.DefaultedCredentialSpec(cred).SecretName
 	}
 
+	hostPort, warnings := m.assignHostPort(ctx, req, pod)
 	mutated := pod.DeepCopy()
 	mutatePod(mutated, mutateInput{
 		identifier:      identifier,
 		secretName:      secretName,
 		defaultImage:    m.TailscaleImage,
 		kataTunResource: m.KataTunResource,
+		hostPort:        hostPort,
 	})
 	if m.needsGate(ctx, req.Namespace, pod, identifier, cred) {
 		addGate(mutated)
 	}
-	return patched(req, mutated)
+	return patched(req, mutated).WithWarnings(warnings...)
+}
+
+// assignHostPort takes a host port for a pod that is to have one (wanted has
+// already refused what it must). It is the last thing before the pod is
+// shaped, so a pod denied for another reason takes no port with it.
+//
+// When no port can be had -- the range is used up, or the pods cannot be
+// listed -- the pod is admitted without one and with a warning: a sidecar on
+// a random port works, and a workload that cannot start does not.
+func (m *PodMutator) assignHostPort(ctx context.Context, req admission.Request, pod *corev1.Pod) (int32, []string) {
+	if want, err := m.HostPorts.wanted(pod); err != nil || !want {
+		return 0, nil
+	}
+	name := pod.Name
+	if name == "" {
+		name = pod.GenerateName + "*"
+	}
+	log := logf.FromContext(ctx).WithValues("pod", req.Namespace+"/"+name)
+	dryRun := req.DryRun != nil && *req.DryRun
+	port, err := m.HostPorts.allocate(ctx, m.Client, !dryRun)
+	if err != nil {
+		log.Error(err, "no host port for the sidecar; admitting the pod without one")
+		return 0, []string{fmt.Sprintf("tsinject: the tailscale sidecar gets no host port (%v); it will use a random port", err)}
+	}
+	log.Info("assigned a host port", "port", port, "dryRun", dryRun)
+	return port, nil
 }
 
 // handleFederated injects a pod of a federated tailnet: it joins as the
@@ -224,11 +259,13 @@ func (m *PodMutator) handleFederated(ctx context.Context, req admission.Request,
 		return admission.Denied(fmt.Sprintf("%s %q carries attributes; ephemerality comes from %s",
 			tsv1alpha1.ClientIDAnnotation, clientID, tsv1alpha1.EphemeralAnnotation))
 	}
+	hostPort, warnings := m.assignHostPort(ctx, req, pod)
 	mutated := pod.DeepCopy()
 	mutatePod(mutated, mutateInput{
 		identifier:      identifier,
 		defaultImage:    m.TailscaleImage,
 		kataTunResource: m.KataTunResource,
+		hostPort:        hostPort,
 		federated:       true,
 		clientID:        clientID,
 		audience:        audience,
@@ -236,7 +273,7 @@ func (m *PodMutator) handleFederated(ctx context.Context, req admission.Request,
 	if controller.NeedsStateSecret(pod) && !m.stateRBACReady(ctx, req.Namespace, pod, identifier) {
 		addGate(mutated)
 	}
-	return patched(req, mutated)
+	return patched(req, mutated).WithWarnings(warnings...)
 }
 
 func patched(req admission.Request, mutated *corev1.Pod) admission.Response {
@@ -313,6 +350,9 @@ type mutateInput struct {
 	secretName      string
 	defaultImage    string
 	kataTunResource corev1.ResourceName
+	// hostPort is the UDP port tailscaled listens on and the node publishes;
+	// 0 leaves tailscaled on a port of its own choosing.
+	hostPort int32
 
 	// federated: join as the federated identity clientID, with a projected
 	// token for audience, instead of the OAuth client in secretName.
@@ -372,6 +412,9 @@ func mutatePod(pod *corev1.Pod, in mutateInput) {
 	container := tailscaleContainer(pod, in.defaultImage, in.kataTunResource, mount, credEnv)
 	applyStateEnv(pod, in.identifier, container)
 	container.Env = mergeAnnotationEnv(pod, container.Env)
+	if in.hostPort != 0 {
+		publishHostPort(container, in.hostPort)
+	}
 	// A federated pod has no credential to own ConfigMaps, so its serve and
 	// config documents come straight from its annotations (downward API).
 	attachServeConfig(pod, in.identifier, container, in.federated)
