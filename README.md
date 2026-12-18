@@ -171,6 +171,10 @@ annotated `"false"`.
   admitted, so replicas and the two pods of a rolling update each get
   their own. A pod's ports cannot change after that: an existing pod gets
   one when it is next recreated.
+- **One pod per port in the whole cluster**, not per node: the pod's node
+  is not known when it is admitted. So the range needs a port for every
+  injected pod, plus those of a rolling update. A router in front of the
+  nodes that keeps source ports then sees no two pods on the same port.
 - **The cluster's CNI must implement `hostPort`** (the `portmap` plugin, or
   the CNI's own). Where it does not, the port is not published and the
   sidecar behaves as it did without one.

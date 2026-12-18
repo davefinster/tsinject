@@ -45,7 +45,10 @@ const (
 // The port is the pod's, not the workload's, so replicas and the two pods
 // of a rolling update never ask a node for the same one. It has to be
 // chosen here, at admission: a pod's ports cannot change once it exists,
-// not even while it is gated.
+// not even while it is gated. The pod's node is not known yet, so a port
+// is one no injected pod publishes anywhere in the cluster. That is more
+// than the nodes need, and it is what a router in front of them needs when
+// it keeps source ports: no two pods then reach it from the same one.
 type HostPorts struct {
 	// Min and Max bound the range the ports come from, inclusive.
 	Min, Max int32

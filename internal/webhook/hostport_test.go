@@ -269,6 +269,26 @@ func TestHostPortDryRunHoldsNothing(t *testing.T) {
 	}
 }
 
+// The API server may call the webhook again for a pod it already mutated
+// (reinvocationPolicy: IfNeeded). That pod has its port: it gets no second
+// one, and takes none from the range.
+func TestReinvokedPodKeepsItsHostPort(t *testing.T) {
+	m := hostPortMutator(t, 20000, 20001, true)
+	first, _ := admit(t, m, basicPod(nil))
+	port := hostPortOf(t, first)
+	if port == 0 {
+		t.Fatal("no host port")
+	}
+	resp := m.Handle(context.Background(), podRequest(t, "team-a", first))
+	if !resp.Allowed || len(resp.Patches) != 0 {
+		t.Fatalf("a pod that has its sidecar was mutated again: allowed=%v patches=%v", resp.Allowed, resp.Patches)
+	}
+	second, _ := admit(t, m, basicPod(nil))
+	if got := hostPortOf(t, second); got == 0 || got == port {
+		t.Fatalf("after a reinvocation the next pod got %d, want the range's other port (first has %d)", got, port)
+	}
+}
+
 // A denied pod takes no port with it: the port is chosen last.
 func TestDeniedPodHoldsNoHostPort(t *testing.T) {
 	m := hostPortMutator(t, 20000, 20000, true)
