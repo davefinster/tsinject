@@ -175,6 +175,10 @@ annotated `"false"`.
   is not known when it is admitted. So the range needs a port for every
   injected pod, plus those of a rolling update. A router in front of the
   nodes that keeps source ports then sees no two pods on the same port.
+- **More than one operator replica:** each remembers only the ports it
+  handed out itself until their pods appear, so two pods admitted in the
+  same moment by different replicas can, rarely, be given the same port.
+  The scheduler keeps two such pods off the same node.
 - **The cluster's CNI must implement `hostPort`** (the `portmap` plugin, or
   the CNI's own). Where it does not, the port is not published and the
   sidecar behaves as it did without one.
