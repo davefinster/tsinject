@@ -91,6 +91,16 @@ const (
 	// than quietly ignored.
 	ResourcesAnnotation = "tailscale-resources"
 
+	// HostPortAnnotation asks for ("true") or declines ("false") a UDP host
+	// port for the sidecar: the operator picks a free one from its
+	// --host-port-range, has tailscaled listen on it, and publishes the same
+	// port on the node. Absent, the operator's --host-port-default decides.
+	// It keeps the pod on one port towards every destination, which the
+	// node's masquerade alone does not promise (see webhook.HostPorts).
+	// "true" on an operator without a range, on a hostNetwork pod, or beside
+	// a PORT of the pod's own in tailscale-env is refused at admission.
+	HostPortAnnotation = "tailscale-host-port"
+
 	// ClientIDAnnotation names the workload's Tailscale federated identity --
 	// its client ID -- for a tailnet in federated credential mode. The
 	// sidecar exchanges the pod's own service-account token for that

@@ -117,6 +117,8 @@ func main() {
 		credentialPath string
 		tailscaleImage string
 		kataTun        string
+		hostPortRange  string
+		hostPortAll    bool
 		webhookService string
 		certDir        string
 	)
@@ -136,6 +138,10 @@ func main() {
 		"Tailscale image the webhook injects (pods override via the tailscale-custom-image annotation).")
 	flag.StringVar(&kataTun, "kata-tun-resource", envOr("KATA_TUN_RESOURCE", ""),
 		"Extended resource the sidecar of a pod under a Kata runtime class (runtimeClassName kata*) requests, so that a device plugin hands /dev/net/tun into the guest VM (e.g. squat.ai/tun from squat's generic-device-plugin). Empty requests nothing.")
+	flag.StringVar(&hostPortRange, "host-port-range", envOr("HOST_PORT_RANGE", ""),
+		"UDP ports, as min-max, from which the webhook gives a sidecar one of its own: tailscaled listens on it and the node publishes it as a hostPort, so the pod keeps one port towards every destination. Nothing else on the nodes may use the range: keep it clear of NodePorts (30000-32767) and of the nodes' ephemeral ports (32768-60999 by default). Empty gives no host ports.")
+	flag.BoolVar(&hostPortAll, "host-port-default", envOr("HOST_PORT_DEFAULT", "false") == "true",
+		"Give every injected pod a host port unless its tailscale-host-port annotation says \"false\". Off, only pods annotated \"true\" get one.")
 	flag.StringVar(&webhookService, "webhook-service-name", "tsinject-webhook",
 		"Service name in front of the webhook (drives the serving cert's DNS name).")
 	flag.StringVar(&certDir, "cert-dir", "/certs",
@@ -151,6 +157,11 @@ func main() {
 	// server, so it fails here instead.
 	if kataTun != "" && (!strings.Contains(kataTun, "/") || len(validation.IsQualifiedName(kataTun)) > 0) {
 		setupLog.Error(fmt.Errorf("%q is not an extended resource name (domain/name)", kataTun), "invalid kata-tun-resource")
+		os.Exit(1)
+	}
+	hostPorts, err := tswebhook.NewHostPorts(hostPortRange, hostPortAll)
+	if err != nil {
+		setupLog.Error(err, "invalid host-port-range")
 		os.Exit(1)
 	}
 
@@ -283,8 +294,10 @@ func main() {
 				TailscaleImage:  tailscaleImage,
 				KataTunResource: corev1.ResourceName(kataTun),
 				Tailnets:        tailnets,
+				HostPorts:       hostPorts,
 			}})
-			setupLog.Info("webhook handler registered", "tailscaleImage", tailscaleImage, "kataTunResource", kataTun)
+			setupLog.Info("webhook handler registered", "tailscaleImage", tailscaleImage, "kataTunResource", kataTun,
+				"hostPortRange", hostPortRange, "hostPortDefault", hostPortAll)
 		}()
 	} else {
 		close(certsReady)

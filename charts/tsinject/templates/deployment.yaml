@@ -43,6 +43,14 @@ spec:
             - name: KATA_TUN_RESOURCE
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.tailscale.hostPort.range }}
+            - name: HOST_PORT_RANGE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.tailscale.hostPort.default }}
+            - name: HOST_PORT_DEFAULT
+              value: "true"
+            {{- end }}
           ports:
             - name: webhook
               containerPort: 9443

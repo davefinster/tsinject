@@ -106,6 +106,7 @@ See `config/samples/` for a minimal injected Deployment and a hand-authored
 | `tailscale-advertise-services-skip-advertise-container` | `"true"` suppresses the helper container. |
 | `tailscale-client-id` | Federated tailnets only, and required there: the workload's Tailscale federated identity (its client ID, no `?` attributes — `tailscale-ephemeral` decides those). |
 | `tailscale-audience` | Federated tailnets only, and required there: that identity's audience, which the projected service-account token is issued for. |
+| `tailscale-host-port` | `"true"` gives the sidecar a UDP host port of its own, `"false"` declines one; absent, the operator's default decides. See [Host ports](#host-ports). |
 | `tailscale-resources` | JSON `ResourceRequirements` for the sidecar, e.g. `{"limits":{"memory":"2Gi"}}`. Replaces whichever of `requests`/`limits` it names, whole — so naming only memory in `limits` leaves the CPU **uncapped**, and `"limits":{}` removes both. A document that does not parse, carries an unknown field, or holds a bad or negative quantity is denied at admission. |
 
 The sidecar's defaults are `25m`/`96Mi` requested and `1` CPU/`1Gi` limited:
@@ -131,6 +132,64 @@ Kata nodes advertises the device as an extended resource — for example
 operator) to that name, and the sidecar of every Kata pod requests one. It
 is off by default, because a request no node advertises leaves the pod
 `Pending`.
+
+### Host ports
+
+A sidecar's tailscaled normally listens on a random UDP port and reaches
+the world through its node's masquerade. Linux keeps a short UDP exchange
+in that masquerade for 30 seconds (`nf_conntrack_udp_timeout`). A packet
+from the same peer that arrives later is no longer the pod's flow: the node
+takes it for itself, and the entry it leaves holds the pod's port towards
+that peer. The pod's next packet to the peer then leaves from a different,
+random port, and so does every destination that is new after it, while
+older flows keep the first port. Tailscale reports a socket in that state
+as a mapping that varies by destination, hard NAT, and it stays that way
+until the pod restarts. A router in front of the node that keeps its own
+UDP state longer than the node does lets such packets in every time.
+
+With host ports the operator gives the sidecar a UDP port of its own:
+
+- it picks a port no other injected pod publishes, from the range the
+  operator was given;
+- tailscaled listens on it (`PORT` in the sidecar's environment);
+- the node publishes the same port as a `hostPort`, named `tailscaled`.
+
+Whatever arrives at the node for that port now goes to the pod, so nothing
+can hold it, and the pod keeps one port towards every destination.
+
+Turn it on with `tailscale.hostPort.range` in the chart (`HOST_PORT_RANGE`
+for the operator), for example `20000-27999`. Then a pod annotated
+`tailscale-host-port: "true"` gets a port, and with
+`tailscale.hostPort.default: true` every injected pod does unless it is
+annotated `"false"`.
+
+- **The range** must be one nothing else on the nodes uses. The operator
+  only knows the ports of injected pods. Stay clear of NodePorts
+  (30000-32767) and of the nodes' ephemeral ports
+  (`net.ipv4.ip_local_port_range`, 32768-60999 by default).
+- **Per pod, not per workload.** The port is chosen when the pod is
+  admitted, so replicas and the two pods of a rolling update each get
+  their own. A pod's ports cannot change after that: an existing pod gets
+  one when it is next recreated.
+- **One pod per port in the whole cluster**, not per node: the pod's node
+  is not known when it is admitted. So the range needs a port for every
+  injected pod, plus those of a rolling update. A router in front of the
+  nodes that keeps source ports then sees no two pods on the same port.
+- **More than one operator replica:** each remembers only the ports it
+  handed out itself until their pods appear, so two pods admitted in the
+  same moment by different replicas can, rarely, be given the same port.
+  The scheduler keeps two such pods off the same node.
+- **The cluster's CNI must implement `hostPort`** (the `portmap` plugin, or
+  the CNI's own). Where it does not, the port is not published and the
+  sidecar behaves as it did without one.
+- **What it exposes:** the sidecar's WireGuard port, to whatever can reach
+  the node's address. tailscaled is built to face the internet there.
+- **Refused at admission:** `"true"` on an operator with no range, on a
+  `hostNetwork` pod, or on a pod whose `tailscale-env` sets `PORT` itself.
+  Under the default those pods are admitted without a host port.
+- **When the range is used up** the pod is admitted without a host port and
+  with a warning, and the operator logs it: a sidecar on a random port
+  works, and a workload that cannot start does not.
 
 ## The TailscaleCredential CRD
 
